@@ -1,0 +1,827 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>構造式ゲーム</title>
+    <style>
+        body { margin: 0; background: #222; color: #fff; font-family: sans-serif; text-align: center; overflow: hidden; }
+        canvas { background: #333; display: block; margin: 10px auto; border-radius: 8px; box-shadow: 0 4px 10px rgba(0,0,0,0.5); }
+        #msg { font-size: 22px; font-weight: bold; height: 30px; color: #4af; margin-top: 20px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+    <h1>構造式ゲーム</h1>
+    <div id="msg">流れてくる原子の手（青い丸）をドラッグして繋げ！</div>
+    <canvas id="gameCanvas" width="550" height="650"></canvas>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+const msgDiv = document.getElementById("msg");
+
+const ATOM_TYPES = {
+    'H': { name: 'H', color: '#e74c3c', radius: 24, handCount: 1 },
+    'O': { name: 'O', color: '#3498db', radius: 28, handCount: 2 },
+    'C': { name: 'C', color: '#445566', radius: 32, handCount: 4 }
+};
+
+let atoms = [];
+let hands = [];
+let activeHand = null;
+let dragX = 0, dragY = 0;
+
+let atomIdCounter = 1;
+let handIdCounter = 1;
+
+let lastSpawnTime = 0;
+const SPAWN_INTERVAL = 4500; 
+
+let isGameOver = false;
+let score = 0; 
+let restartButtonRect = { x: 200, y: 360, w: 150, h: 45 };
+
+const PUZZLE_HEIGHT = 420; 
+
+let currentCompletedInfo = { name: "", formula: "", opacity: 1.0, startFadeOut: false };
+
+function createAtom(type, x, y, isFalling = true) {
+    const config = ATOM_TYPES[type];
+    const atomId = atomIdCounter++;
+    const radius = config.radius;
+
+    const newAtom = {
+        id: atomId,
+        name: config.name,
+        color: config.color,
+        x: x,
+        y: y,
+        radius: radius,
+        isFalling: isFalling,
+        isCompleted: false,
+        targetX: x,
+        targetY: y,
+        opacity: 1.0,
+        startFadeOut: false
+    };
+    atoms.push(newAtom);
+
+    for (let i = 0; i < config.handCount; i++) {
+        let baseAngle = Math.PI / 4; 
+        if (type === 'O') baseAngle = Math.PI / 3; 
+        
+        const angle = (i * 2 * Math.PI) / config.handCount + baseAngle;
+        const length = radius + 12; 
+        hands.push({
+            id: handIdCounter++,
+            atomId: atomId,
+            relX: Math.cos(angle) * length,
+            relY: Math.sin(angle) * length,
+            connectedTo: null,
+            isDragging: false
+        });
+    }
+}
+
+function initGame() {
+    atoms = [];
+    hands = [];
+    activeHand = null;
+    atomIdCounter = 1;
+    handIdCounter = 1;
+    lastSpawnTime = 0;
+    isGameOver = false;
+    score = 0;
+    currentCompletedInfo = { name: "", formula: "", opacity: 1.0, startFadeOut: false };
+
+    msgDiv.innerText = "流れてくる原子の手（青い丸）をドラッグして繋げ！";
+    msgDiv.style.color = "#4af";
+
+    const initialTypes = ['C', 'H', 'O'];
+    const positionsX = [120, 275, 430]; 
+
+    for (let i = 0; i < 3; i++) {
+        const type = initialTypes[i];
+        const radius = ATOM_TYPES[type].radius;
+        const startX = positionsX[i];
+        const startY = PUZZLE_HEIGHT - radius - 15; 
+        createAtom(type, startX, startY, false); 
+    }
+}
+
+function getRandomAtomType() {
+    const weightC = 0.8;
+    const weightH = 1.2;
+    const weightO = 0.8;
+    const totalWeight = weightC + weightH + weightO;
+    const rand = Math.random() * totalWeight;
+
+    if (rand < weightC) return 'C';
+    else if (rand < weightC + weightH) return 'H';
+    else return 'O';
+}
+
+function spawnAtom() {
+    if (isGameOver) return;
+
+    const randomType = getRandomAtomType();
+    const radius = ATOM_TYPES[randomType].radius;
+    const x = Math.random() * (canvas.width - radius * 4) + radius * 2;
+    const y = -radius;
+
+    let spaceBlocked = atoms.some(a => !a.isCompleted && Math.hypot(a.x - x, a.y - radius) < (a.radius + radius));
+    
+    if (spaceBlocked) {
+        isGameOver = true;
+        msgDiv.innerText = "画面が埋まりました！ゲームオーバー！";
+        msgDiv.style.color = "#ff4757";
+        return;
+    }
+
+    createAtom(randomType, x, y, true);
+}
+
+function update(timestamp) {
+    if (isGameOver) {
+        drawGameOver();
+        requestAnimationFrame(update);
+        return;
+    }
+
+    if (lastSpawnTime === 0) lastSpawnTime = timestamp;
+
+    if (timestamp - lastSpawnTime > SPAWN_INTERVAL) {
+        spawnAtom();
+        lastSpawnTime = timestamp;
+    }
+
+    if (currentCompletedInfo.startFadeOut) {
+        currentCompletedInfo.opacity -= 0.02;
+        if (currentCompletedInfo.opacity <= 0) {
+            currentCompletedInfo.name = "";
+            currentCompletedInfo.formula = "";
+        }
+    }
+
+    atoms.forEach(a => {
+        if (a.isCompleted) {
+            a.x += (a.targetX - a.x) * 0.15;
+            a.y += (a.targetY - a.y) * 0.15;
+            if (a.startFadeOut) {
+                a.opacity -= 0.02;
+            }
+        } else if (a.isFalling) {
+            a.y += 2.5;
+            if (a.y > PUZZLE_HEIGHT - a.radius - 15) {
+                a.y = PUZZLE_HEIGHT - a.radius - 15;
+                a.isFalling = false;
+            }
+        }
+    });
+
+    let deadAtoms = atoms.filter(a => a.isCompleted && a.opacity <= 0);
+    if (deadAtoms.length > 0) {
+        let deadIds = deadAtoms.map(a => a.id);
+        atoms = atoms.filter(a => !deadIds.includes(a.id));
+        hands = hands.filter(h => !deadIds.includes(h.atomId));
+    }
+
+    for (let k = 0; k < 2; k++) {
+        for (let i = 0; i < atoms.length; i++) {
+            for (let j = i + 1; j < atoms.length; j++) {
+                let a1 = atoms[i];
+                let a2 = atoms[j];
+                if (a1.isCompleted || a2.isCompleted) continue;
+
+                let dx = a2.x - a1.x;
+                let dy = a2.y - a1.y;
+                let distance = Math.hypot(dx, dy);
+                let minDist = a1.radius + a2.radius + 48;
+
+                if (distance < minDist) {
+                    let overlap = minDist - distance;
+                    if (distance === 0) { dx = 1; dy = 0; distance = 1; }
+                    
+                    let nx = dx / distance;
+                    let ny = dy / distance;
+
+                    if (a1.isFalling && !a2.isFalling) {
+                        a1.x -= nx * overlap;
+                        a1.y -= ny * overlap;
+                    } else if (!a1.isFalling && a2.isFalling) {
+                        a2.x += nx * overlap;
+                        a2.y += ny * overlap;
+                    } else {
+                        a1.x -= nx * overlap * 0.5;
+                        a1.y -= ny * overlap * 0.5;
+                        a2.x += nx * overlap * 0.5;
+                        a2.y += ny * overlap * 0.5;
+                    }
+
+                    if (!a1.isFalling && a1.y < a1.radius) isGameOver = true;
+                    if (!a2.isFalling && a2.y < a2.radius) isGameOver = true;
+                }
+            }
+        }
+
+        atoms.forEach(a => {
+            if (a.isCompleted) return;
+            const border = a.radius + 24; 
+            if (a.x < border) a.x = border;
+            if (a.x > canvas.width - border) a.x = canvas.width - border;
+            if (a.y > PUZZLE_HEIGHT - a.radius - 15) {
+                a.y = PUZZLE_HEIGHT - a.radius - 15;
+                a.isFalling = false;
+            }
+        });
+    }
+
+    draw();
+    requestAnimationFrame(update);
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = "#1e1e1e";
+    ctx.fillRect(0, PUZZLE_HEIGHT, canvas.width, canvas.height - PUZZLE_HEIGHT);
+    ctx.strokeStyle = "#555";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, PUZZLE_HEIGHT);
+    ctx.lineTo(canvas.width, PUZZLE_HEIGHT);
+    ctx.stroke();
+
+    if (currentCompletedInfo.name !== "") {
+        ctx.save();
+        ctx.globalAlpha = currentCompletedInfo.opacity;
+        ctx.textAlign = "center";
+        
+        ctx.fillStyle = "#2ed573"; 
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillText(currentCompletedInfo.name, canvas.width / 2, PUZZLE_HEIGHT + 32);
+        
+        ctx.fillStyle = "#fffa65"; 
+        ctx.font = "bold 16px sans-serif";
+        ctx.fillText(currentCompletedInfo.formula, canvas.width / 2, PUZZLE_HEIGHT + 56);
+        ctx.restore();
+    } else {
+        ctx.fillStyle = "#666";
+        ctx.font = "bold 13px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("ーーー 正しい構造式プレビュー ーーー", canvas.width / 2, PUZZLE_HEIGHT + 25);
+    }
+
+    let drawnPairs = new Set();
+
+    hands.forEach(h => {
+        const atom = atoms.find(a => a.id === h.atomId);
+        if (!atom) return;
+
+        ctx.save();
+        if (atom.isCompleted) ctx.globalAlpha = Math.max(0, atom.opacity);
+
+        if (h.isDragging) {
+            const startX = atom.x + h.relX;
+            const startY = atom.y + h.relY;
+            ctx.beginPath();
+            ctx.moveTo(startX, startY);
+            ctx.lineTo(dragX, dragY);
+            ctx.strokeStyle = "#4af";
+            ctx.lineWidth = 5;
+            ctx.stroke();
+        } else if (h.connectedTo) {
+            const partnerHand = hands.find(ph => ph.id === h.connectedTo);
+            const partnerAtom = atoms.find(pa => pa.id === partnerHand.atomId);
+            if (!partnerAtom) { ctx.restore(); return; }
+
+            let pairKey = Math.min(atom.id, partnerAtom.id) + "-" + Math.max(atom.id, partnerAtom.id);
+            if (drawnPairs.has(pairKey)) { ctx.restore(); return; }
+            drawnPairs.add(pairKey);
+
+            let bondCount = hands.filter(hand => {
+                if (hand.atomId !== atom.id) return false;
+                let pHand = hands.find(ph => ph.id === hand.connectedTo);
+                return pHand && pHand.atomId === partnerAtom.id;
+            }).length;
+
+            let dx = partnerAtom.x - atom.x;
+            let dy = partnerAtom.y - atom.y;
+            let dist = Math.hypot(dx, dy);
+            if (dist === 0) dist = 1;
+            let nx = dx / dist;
+            let ny = dy / dist;
+            let px = -ny; 
+            let py = nx;
+
+            let startX, startY, endX, endY;
+            if (atom.isCompleted) {
+                startX = atom.x; startY = atom.y;
+                endX = partnerAtom.x; endY = partnerAtom.y;
+                ctx.strokeStyle = "#aaa"; 
+                ctx.lineWidth = 8;        
+            } else {
+                startX = atom.x + nx * atom.radius;
+                startY = atom.y + ny * atom.radius;
+                endX = partnerAtom.x - nx * partnerAtom.radius;
+                endY = partnerAtom.y - ny * partnerAtom.radius;
+                ctx.strokeStyle = "#fff";
+                ctx.lineWidth = 4;
+            }
+
+            if (bondCount === 1) {
+                ctx.beginPath();
+                ctx.moveTo(startX, startY);
+                ctx.lineTo(endX, endY);
+                ctx.stroke();
+            } else if (bondCount === 2) {
+                let offset = atom.isCompleted ? 10 : 7; 
+                ctx.beginPath();
+                ctx.moveTo(startX + px * offset, startY + py * offset);
+                ctx.lineTo(endX + px * offset, endY + py * offset);
+                ctx.moveTo(startX - px * offset, startY - py * offset);
+                ctx.lineTo(endX - px * offset, endY - py * offset);
+                ctx.stroke();
+            } else if (bondCount >= 3) {
+                let offset = atom.isCompleted ? 12 : 9;
+                ctx.beginPath();
+                ctx.moveTo(startX, startY);
+                ctx.lineTo(endX, endY);
+                ctx.moveTo(startX + px * offset, startY + py * offset);
+                ctx.lineTo(endX + px * offset, endY + py * offset);
+                ctx.moveTo(startX - px * offset, startY - py * offset);
+                ctx.lineTo(endX - px * offset, endY - py * offset);
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+    });
+
+    atoms.forEach(a => {
+        ctx.save();
+        if (a.isCompleted) ctx.globalAlpha = Math.max(0, a.opacity);
+
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, a.radius, 0, Math.PI * 2);
+        ctx.fillStyle = a.color; 
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = a.isCompleted ? 3 : 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${a.radius * 0.7}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(a.name, a.x, a.y);
+        ctx.restore();
+    });
+
+    hands.forEach(h => {
+        if (h.connectedTo) return;
+        const atom = atoms.find(a => a.id === h.atomId);
+        if (!atom || atom.isCompleted) return;
+
+        ctx.beginPath();
+        ctx.arc(atom.x + h.relX, atom.y + h.relY, 7, 0, Math.PI * 2);
+        ctx.fillStyle = "#4af";
+        ctx.fill();
+    });
+
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 16px sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`完成させた分子: ${score}`, 15, 30);
+}
+
+function drawGameOver() {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = "#ff4757";
+    ctx.font = "bold 46px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("GAME OVER", canvas.width / 2, 230);
+
+    ctx.fillStyle = "#fff";
+    ctx.font = "20px sans-serif";
+    ctx.fillText(`作った分子の総数: ${score} 個`, canvas.width / 2, 300);
+
+    let btn = restartButtonRect;
+    ctx.fillStyle = "#2ed573";
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 8) : ctx.rect(btn.x, btn.y, btn.w, btn.h);
+    ctx.fill();
+
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 18px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("もう一度遊ぶ", btn.x + btn.w / 2, btn.y + btn.h / 2);
+}
+
+function getConnectedGroup(startAtom) {
+    let group = [startAtom];
+    let queue = [startAtom];
+    
+    while(queue.length > 0) {
+        let current = queue.shift();
+        let cHinds = hands.filter(h => h.atomId === current.id && h.connectedTo);
+        cHinds.forEach(ch => {
+            let ph = hands.find(h => h.id === ch.connectedTo);
+            let partner = atoms.find(a => a.id === ph.atomId);
+            if (partner && !group.includes(partner)) {
+                group.push(partner);
+                queue.push(partner);
+            }
+        });
+    }
+    return group;
+}
+
+function getDistanceToSegment(px, py, x1, y1, x2, y2) {
+    let l2 = Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2);
+    if (l2 === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * (x2 - x1) + (py - y1) * (y2 - y1)) / l2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (x1 + t * (x2 - x1)), py - (y1 + t * (y2 - y1)));
+}
+
+function checkMolecularCompletion() {
+    let checkedAtomIds = new Set();
+
+    atoms.forEach(atom => {
+        if (atom.isCompleted || checkedAtomIds.has(atom.id)) return;
+
+        let group = getConnectedGroup(atom);
+        group.forEach(a => checkedAtomIds.add(a.id));
+
+        let allHandsFilled = group.every(a => {
+            let aHands = hands.filter(h => h.atomId === a.id);
+            return aHands.every(h => h.connectedTo !== null);
+        });
+
+        if (!allHandsFilled) return; 
+
+        let counts = { 'C': 0, 'H': 0, 'O': 0 };
+        group.forEach(a => counts[a.name]++);
+
+        let name = "";
+        let formula = ""; 
+        let structureType = "";
+
+        if (counts['C'] === 0) {
+            if (counts['H'] === 2 && counts['O'] === 0) { name = "水素"; formula = "H₂"; structureType = "H2"; }
+            else if (counts['O'] === 2 && counts['H'] === 0) { name = "酸素"; formula = "O₂"; structureType = "O2"; }
+            else if (counts['H'] === 2 && counts['O'] === 1) { name = "水"; formula = "H₂O"; structureType = "H2O"; }
+            else if (counts['H'] === 2 && counts['O'] === 2) { name = "過酸化水素"; formula = "H₂O₂"; structureType = "H2O2"; }
+        } 
+        else if (counts['C'] === 1) {
+            if (counts['O'] === 1 && counts['H'] === 0) { name = "一酸化炭素"; formula = "CO"; structureType = "CO"; }
+            else if (counts['O'] === 2 && counts['H'] === 0) { name = "二酸化炭素"; formula = "CO₂"; structureType = "CO2"; }
+            else if (counts['H'] === 4 && counts['O'] === 0) { name = "メタン"; formula = "CH₄"; structureType = "CH4"; }
+            else if (counts['H'] === 2 && counts['O'] === 1) { name = "ホルムアルデヒド"; formula = "CH₂O"; structureType = "CH2O"; }
+            else if (counts['H'] === 4 && counts['O'] === 1) { name = "メタノール"; formula = "CH₄O"; structureType = "CH4O"; }
+        } 
+        else if (counts['C'] === 2) {
+            if (counts['H'] === 2 && counts['O'] === 0) { name = "アセチレン"; formula = "C₂H₂"; structureType = "C2H2"; }
+            else if (counts['H'] === 4 && counts['O'] === 0) { name = "エチレン"; formula = "C₂H₄"; structureType = "C2H4"; }
+            else if (counts['H'] === 6 && counts['O'] === 0) { name = "エタン"; formula = "C₂H₆"; structureType = "C2H6"; }
+            else if (counts['H'] === 4 && counts['O'] === 1) { name = "アセトアルデヒド"; formula = "C₂H₄O"; structureType = "C2H4O"; }
+            else if (counts['H'] === 6 && counts['O'] === 1) { name = "エタノール"; formula = "C₂H₆O"; structureType = "C2H6O"; }
+            else if (counts['H'] === 4 && counts['O'] === 2) { name = "酢酸"; formula = "C₂H₄O₂"; structureType = "C2H4O2"; }
+        } 
+        else if (counts['C'] === 3) {
+            if (counts['H'] === 4 && counts['O'] === 0) { name = "プロピン"; formula = "C₃H₄"; structureType = "C3H4"; }
+            else if (counts['H'] === 6 && counts['O'] === 0) { name = "プロピレン"; formula = "C₃H₆"; structureType = "C3H6"; }
+            else if (counts['H'] === 8 && counts['O'] === 0) { name = "プロパン"; formula = "C₃H₈"; structureType = "C3H8"; }
+            else if (counts['H'] === 6 && counts['O'] === 1) { name = "アセトン"; formula = "C₃H₆O"; structureType = "C3H6O"; }
+            else if (counts['H'] === 8 && counts['O'] === 1) { name = "プロパノール"; formula = "C₃H₈O"; structureType = "C3H8O"; }
+        }
+
+        if(name !== "" && structureType === "") structureType = "GENERIC";
+
+        if (name !== "") {
+            score++; 
+
+            let cx = canvas.width / 2;
+            let cy = PUZZLE_HEIGHT + 140; 
+            let step = 52; 
+
+            let layoutFunc = () => {
+                if (structureType === "H2") {
+                    let h = group.filter(a=>a.name==='H');
+                    h[0].targetX = cx - 30; h[0].targetY = cy;
+                    h[1].targetX = cx + 30; h[1].targetY = cy;
+                } else if (structureType === "O2" || structureType === "CO") {
+                    group[0].targetX = cx - 35; group[0].targetY = cy;
+                    group[1].targetX = cx + 35; group[1].targetY = cy;
+                } else if (structureType === "H2O") {
+                    let o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    o.targetX = cx; o.targetY = cy;
+                    h[0].targetX = cx - step; h[0].targetY = cy;
+                    h[1].targetX = cx; h[1].targetY = cy + step;
+                } else if (structureType === "H2O2") {
+                    let o = group.filter(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    o[0].targetX = cx - 30; o[0].targetY = cy;
+                    o[1].targetX = cx + 30; o[1].targetY = cy;
+                    h[0].targetX = cx - 30; h[0].targetY = cy - step;
+                    h[1].targetX = cx + 30; h[1].targetY = cy + step;
+                } else if (structureType === "CO2") {
+                    let c = group.find(a=>a.name==='C'), o = group.filter(a=>a.name==='O');
+                    c.targetX = cx; c.targetY = cy;
+                    o[0].targetX = cx - step; o[0].targetY = cy;
+                    o[1].targetX = cx + step; o[1].targetY = cy;
+                } else if (structureType === "CH4") {
+                    let c = group.find(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c.targetX = cx; c.targetY = cy;
+                    h[0].targetX = cx - step; h[0].targetY = cy;
+                    h[1].targetX = cx + step; h[1].targetY = cy;
+                    h[2].targetX = cx; h[2].targetY = cy - step;
+                    h[3].targetX = cx; h[3].targetY = cy + step;
+                } else if (structureType === "CH2O") {
+                    let c = group.find(a=>a.name==='C'), o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c.targetX = cx; c.targetY = cy;
+                    o.targetX = cx + step; o.targetY = cy;
+                    h[0].targetX = cx - step; h[0].targetY = cy;
+                    h[1].targetX = cx; h[1].targetY = cy - step;
+                } else if (structureType === "CH4O") { 
+                    let c = group.find(a=>a.name==='C'), o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c.targetX = cx - 25; c.targetY = cy;
+                    o.targetX = cx - 25 + step; o.targetY = cy;
+                    h[0].targetX = cx - 25 - step; h[0].targetY = cy;
+                    h[1].targetX = cx - 25; h[1].targetY = cy - step;
+                    h[2].targetX = cx - 25; h[2].targetY = cy + step;
+                    h[3].targetX = cx - 25 + step*2; h[3].targetY = cy;
+                } else if (structureType === "C2H2") {
+                    let c = group.filter(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - 30; c[0].targetY = cy;
+                    c[1].targetX = cx + 30; c[1].targetY = cy;
+                    h[0].targetX = cx - 30 - step; h[0].targetY = cy;
+                    h[1].targetX = cx + 30 + step; h[1].targetY = cy;
+                } else if (structureType === "C2H4") {
+                    let c = group.filter(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - 35; c[0].targetY = cy;
+                    c[1].targetX = cx + 35; c[1].targetY = cy;
+                    h[0].targetX = cx - 35 - step; h[0].targetY = cy - 35;
+                    h[1].targetX = cx - 35 - step; h[1].targetY = cy + 35;
+                    h[2].targetX = cx + 35 + step; h[2].targetY = cy - 35;
+                    h[3].targetX = cx + 35 + step; h[3].targetY = cy + 35;
+                } else if (structureType === "C2H6") {
+                    let c = group.filter(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - 35; c[0].targetY = cy;
+                    c[1].targetX = cx + 35; c[1].targetY = cy;
+                    h[0].targetX = cx - 35 - step; h[0].targetY = cy;
+                    h[1].targetX = cx - 35; h[1].targetY = cy - step;
+                    h[2].targetX = cx - 35; h[2].targetY = cy + step;
+                    h[3].targetX = cx + 35 + step; h[3].targetY = cy;
+                    h[4].targetX = cx + 35; h[4].targetY = cy - step;
+                    h[5].targetX = cx + 35; h[5].targetY = cy + step;
+                } else if (structureType === "C2H4O") { 
+                    let c = group.filter(a=>a.name==='C'), o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - 40; c[0].targetY = cy;
+                    c[1].targetX = cx + 20; c[1].targetY = cy;
+                    o.targetX = cx + 20; o.targetY = cy - step;
+                    h[0].targetX = cx - 40 - step; h[0].targetY = cy;
+                    h[1].targetX = cx - 40; h[1].targetY = cy - step;
+                    h[2].targetX = cx - 40; h[2].targetY = cy + step;
+                    h[3].targetX = cx + 20 + step; h[3].targetY = cy;
+                } else if (structureType === "C2H6O") { 
+                    let c = group.filter(a=>a.name==='C'), o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - 55; c[0].targetY = cy;
+                    c[1].targetX = cx;      c[1].targetY = cy;
+                    o.targetX = cx + step;  o.targetY = cy;
+                    h[0].targetX = cx - 55 - step; h[0].targetY = cy;
+                    h[1].targetX = cx - 55; h[1].targetY = cy - step;
+                    h[2].targetX = cx - 55; h[2].targetY = cy + step;
+                    h[3].targetX = cx;      h[3].targetY = cy - step;
+                    h[4].targetX = cx;      h[4].targetY = cy + step;
+                    h[5].targetX = cx + step + step; h[5].targetY = cy;
+                } else if (structureType === "C2H4O2") { 
+                    let c = group.filter(a=>a.name==='C'), o = group.filter(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - 50; c[0].targetY = cy;
+                    c[1].targetX = cx;      c[1].targetY = cy;
+                    o[0].targetX = cx;      o[0].targetY = cy - step;
+                    o[1].targetX = cx + step; o[1].targetY = cy;
+                    h[0].targetX = cx - 50 - step; h[0].targetY = cy;
+                    h[1].targetX = cx - 50; h[1].targetY = cy - step;
+                    h[2].targetX = cx - 50; h[2].targetY = cy + step;
+                    h[3].targetX = cx + step + step; h[3].targetY = cy;
+                } else if (structureType === "C3H8") { 
+                    let c = group.filter(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - step; c[0].targetY = cy;
+                    c[1].targetX = cx;        c[1].targetY = cy;
+                    c[2].targetX = cx + step; c[2].targetY = cy;
+                    h[0].targetX = cx - step*2; h[0].targetY = cy;
+                    h[1].targetX = cx - step; h[1].targetY = cy - step;
+                    h[2].targetX = cx - step; h[2].targetY = cy + step;
+                    h[3].targetX = cx;        h[3].targetY = cy - step;
+                    h[4].targetX = cx;        h[4].targetY = cy + step;
+                    h[5].targetX = cx + step*2; h[5].targetY = cy;
+                    h[6].targetX = cx + step; h[6].targetY = cy - step;
+                    h[7].targetX = cx + step; h[7].targetY = cy + step;
+                } else if (structureType === "C3H6O") { 
+                    let c = group.filter(a=>a.name==='C'), o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - step; c[0].targetY = cy;
+                    c[1].targetX = cx;        c[1].targetY = cy;
+                    c[2].targetX = cx + step; c[2].targetY = cy;
+                    o.targetX = cx;           o.targetY = cy - step;
+                    h[0].targetX = cx - step*2; h[0].targetY = cy;
+                    h[1].targetX = cx - step; h[1].targetY = cy - step;
+                    h[2].targetX = cx - step; h[2].targetY = cy + step;
+                    h[3].targetX = cx + step*2; h[3].targetY = cy;
+                    h[4].targetX = cx + step; h[4].targetY = cy - step;
+                    h[5].targetX = cx + step; h[5].targetY = cy + step;
+                } else if (structureType === "C3H6") { 
+                    let c = group.filter(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - step; c[0].targetY = cy; 
+                    c[1].targetX = cx;        c[1].targetY = cy; 
+                    c[2].targetX = cx + step; c[2].targetY = cy; 
+                    h[0].targetX = cx - step * 1.8; h[0].targetY = cy - 25; 
+                    h[1].targetX = cx - step * 1.8; h[1].targetY = cy + 25; 
+                    h[2].targetX = cx;              h[2].targetY = cy + step; 
+                    h[3].targetX = cx + step;       h[3].targetY = cy - step; 
+                    h[4].targetX = cx + step;       h[4].targetY = cy + step; 
+                    h[5].targetX = cx + step * 2;   h[5].targetY = cy;        
+                } else if (structureType === "C3H4") { // ★プロピン (C≡C-C) のプレビュー座標も綺麗に修正
+                    let c = group.filter(a=>a.name==='C'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - step; c[0].targetY = cy; // 左のC (トリプルボンド側)
+                    c[1].targetX = cx;        c[1].targetY = cy; // 中央のC
+                    c[2].targetX = cx + step; c[2].targetY = cy; // 右のC
+                    // 水素4つの美しいマッピング
+                    h[0].targetX = cx - step * 1.9; h[0].targetY = cy;        // 左Cのさらに左端に1つ (H-C≡...)
+                    h[1].targetX = cx + step;       h[1].targetY = cy - step; // 右Cの上
+                    h[2].targetX = cx + step;       h[2].targetY = cy + step; // 右Cの下
+                    h[3].targetX = cx + step * 1.9; h[3].targetY = cy;        // 右Cの右端
+                } else if (structureType === "C3H8O") { // ★プロパノール
+                    let c = group.filter(a=>a.name==='C'), o = group.find(a=>a.name==='O'), h = group.filter(a=>a.name==='H');
+                    c[0].targetX = cx - step * 1.2; c[0].targetY = cy;
+                    c[1].targetX = cx - step * 0.2; c[1].targetY = cy;
+                    c[2].targetX = cx + step * 0.8; c[2].targetY = cy;
+                    o.targetX = cx + step * 1.8;   o.targetY = cy;
+                    h[0].targetX = cx - step * 2.2; h[0].targetY = cy;
+                    h[1].targetX = cx - step * 1.2; h[1].targetY = cy - step;
+                    h[2].targetX = cx - step * 1.2; h[2].targetY = cy + step;
+                    h[3].targetX = cx - step * 0.2; h[3].targetY = cy - step;
+                    h[4].targetX = cx - step * 0.2; h[4].targetY = cy + step;
+                    h[5].targetX = cx + step * 0.8; h[5].targetY = cy - step;
+                    h[6].targetX = cx + step * 0.8; h[6].targetY = cy + step;
+                    h[7].targetX = cx + step * 2.8; h[7].targetY = cy;
+                } else {
+                    let c = group.filter(a=>a.name==='C');
+                    c.forEach((atom, idx) => { atom.targetX = cx - step + idx*step; atom.targetY = cy; });
+                    let nonC = group.filter(a=>a.name!=='C');
+                    nonC.forEach((atom, idx) => {
+                        let angle = (idx * 2 * Math.PI) / nonC.length;
+                        atom.targetX = cx + Math.cos(angle) * step * 1.5;
+                        atom.targetY = cy + Math.sin(angle) * step * 1.2;
+                    });
+                }
+                
+                group.forEach(a => {
+                    a.radius = ATOM_TYPES[a.name].radius * 0.68; 
+                });
+            };
+
+            triggerCompletion(group, name, formula, layoutFunc);
+        }
+    });
+}
+
+function triggerCompletion(group, name, formula, setTargets) {
+    group.forEach(a => {
+        a.isCompleted = true;
+        a.isFalling = false;
+        a.startFadeOut = false; 
+    });
+    setTargets();
+
+    currentCompletedInfo.name = name;
+    currentCompletedInfo.formula = formula;
+    currentCompletedInfo.opacity = 1.0;
+    currentCompletedInfo.startFadeOut = false;
+
+    msgDiv.innerText = `完成！ ${name} (${formula})`;
+    msgDiv.style.color = "#2f5";
+
+    setTimeout(() => {
+        group.forEach(a => a.startFadeOut = true);
+        currentCompletedInfo.startFadeOut = true;
+    }, 4500);
+
+    setTimeout(() => {
+        if (isGameOver) return;
+        msgDiv.innerText = "流れてくる原子の手（青い丸）をドラッグして繋げ！";
+        msgDiv.style.color = "#4af";
+    }, 4000); 
+}
+
+function getMousePos(e) {
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    return { x: clientX - rect.left, y: clientY - rect.top };
+}
+
+function startDrag(e) {
+    const pos = getMousePos(e);
+
+    if (isGameOver) {
+        let btn = restartButtonRect;
+        if (pos.x >= btn.x && pos.x <= btn.x + btn.w && pos.y >= btn.y && pos.y <= btn.y + btn.h) {
+            initGame();
+        }
+        return;
+    }
+
+    let cutTriggered = false;
+    for (let h of hands) {
+        if (!h.connectedTo) continue;
+        const atom1 = atoms.find(a => a.id === h.atomId);
+        const partnerHand = hands.find(ph => ph.id === h.connectedTo);
+        const atom2 = atoms.find(a => a.id === partnerHand.atomId);
+        
+        if (!atom1 || !atom2 || atom1.isCompleted || atom2.isCompleted) continue;
+
+        let distToLine = getDistanceToSegment(pos.x, pos.y, atom1.x, atom1.y, atom2.x, atom2.y);
+        
+        if (distToLine < 12 && Math.hypot(pos.x - atom1.x, pos.y - atom1.y) > atom1.radius && Math.hypot(pos.x - atom2.x, pos.y - atom2.y) > atom2.radius) {
+            h.connectedTo = null;
+            partnerHand.connectedTo = null;
+            cutTriggered = true;
+            msgDiv.innerText = "結合を解除しました";
+            msgDiv.style.color = "#ffaf40";
+            setTimeout(() => {
+                if(!activeHand && !isGameOver) {
+                    msgDiv.innerText = "流れてくる原子の手（青い丸）をドラッグして繋げ！";
+                    msgDiv.style.color = "#4af";
+                }
+            }, 1000);
+            break; 
+        }
+    }
+
+    if (cutTriggered) return;
+
+    hands.forEach(h => {
+        const atom = atoms.find(a => a.id === h.atomId);
+        if (!atom || atom.isCompleted) return;
+        const hX = atom.x + h.relX;
+        const hY = atom.y + h.relY;
+        const dist = Math.hypot(pos.x - hX, pos.y - hY);
+        
+        if (dist < 20 && !h.connectedTo) {
+            activeHand = h;
+            h.isDragging = true;
+            dragX = pos.x;
+            dragY = pos.y;
+        }
+    });
+}
+
+function moveDrag(e) {
+    if (isGameOver || !activeHand) return;
+    const pos = getMousePos(e);
+    dragX = pos.x;
+    dragY = pos.y;
+}
+
+function endDrag(e) {
+    if (isGameOver || !activeHand) return;
+    
+    let connected = false;
+    hands.forEach(partnerHand => {
+        if (partnerHand.id === activeHand.id || partnerHand.connectedTo) return;
+        if (partnerHand.atomId === activeHand.atomId) return;
+
+        const partnerAtom = atoms.find(a => a.id === partnerHand.atomId);
+        if (!partnerAtom || partnerAtom.isCompleted) return;
+
+        const pHX = partnerAtom.x + partnerHand.relX;
+        const pHY = partnerAtom.y + partnerHand.relY;
+        const dist = Math.hypot(dragX - pHX, dragY - pHY);
+
+        if (dist < 35 && !connected) {
+            activeHand.connectedTo = partnerHand.id;
+            partnerHand.connectedTo = activeHand.id;
+            connected = true;
+            checkMolecularCompletion();
+        }
+    });
+
+    activeHand.isDragging = false;
+    activeHand = null;
+}
+
+canvas.addEventListener("mousedown", startDrag);
+canvas.addEventListener("mousemove", moveDrag);
+window.addEventListener("mouseup", endDrag);
+canvas.addEventListener("touchstart", startDrag);
+canvas.addEventListener("touchmove", moveDrag);
+window.addEventListener("touchend", endDrag);
+
+initGame();
+requestAnimationFrame(update);
+</script>
+</body>
+</html>
